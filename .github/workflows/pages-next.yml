@@ -111,3 +111,69 @@ jobs:
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4
+
+  relay:
+    name: Start the next half-hour collection
+    needs: [deploy]
+    if: ${{ !cancelled() && github.repository == 'yusheng266186-beep/liandong-ai-radar' && github.ref == 'refs/heads/main' && vars.LIANDONG_RELAY_PAUSED != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 33
+    permissions:
+      actions: write
+    steps:
+      - name: Hand off at the next UTC slot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          from datetime import datetime, timezone
+          import json
+          import os
+          import subprocess
+          import time
+
+          REPO = "yusheng266186-beep/liandong-ai-radar"
+          PATH = ".github/workflows/pages-next.yml"
+          ROOT = f"repos/{REPO}/actions"
+          BASE = f"{ROOT}/workflows/pages-next.yml"
+          SLOT_OFFSET = 17 * 60
+          SLOT_PERIOD = 30 * 60
+
+          def next_slot(started, now):
+              # A late start should not cause back-to-back collections.
+              # If the runner reaches the target a few seconds late, keep that slot.
+              floor = max(started + 15 * 60, now - 60)
+              return ((int(floor) - SLOT_OFFSET) // SLOT_PERIOD + 1) * SLOT_PERIOD + SLOT_OFFSET
+
+          def get(path):
+              return json.loads(subprocess.check_output(["gh", "api", path], timeout=20))
+
+          def timestamp(value):
+              return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+
+          def main():
+              if os.environ["GITHUB_REPOSITORY"] != REPO or os.environ["GITHUB_REF"] != "refs/heads/main":
+                  return
+              run_id = int(os.environ["GITHUB_RUN_ID"])
+              run = get(f"{ROOT}/runs/{run_id}")
+              if run["id"] != run_id or run["path"] != PATH or run["head_branch"] != "main" or run["repository"]["full_name"] != REPO:
+                  raise RuntimeError("Unexpected workflow identity")
+              target = next_slot(timestamp(run["run_started_at"]), time.time())
+              print("Next slot:", datetime.fromtimestamp(target, tz=timezone.utc).isoformat(), flush=True)
+              time.sleep(max(0, target - time.time()))
+              if time.time() > target + 120:
+                  raise RuntimeError("Relay resumed too late; keep the scheduled backup")
+              latest = get(BASE + "/runs?branch=main&per_page=12")["workflow_runs"]
+              if any(other["id"] != run_id and (other["status"] != "completed" or timestamp(other["created_at"]) >= target - 180) for other in latest):
+                  print("An overlapping or recent collection already exists; not dispatching")
+                  return
+              # Issue exactly one POST. If the reply is ambiguous, let the backup recover.
+              response = subprocess.run(["gh", "api", "--method", "POST", BASE + "/dispatches", "-f", "ref=main"],
+                                        capture_output=True, text=True, timeout=25, check=False)
+              if response.returncode:
+                  raise RuntimeError("Next collection dispatch was not confirmed")
+              print("Next collection dispatch accepted")
+
+          if __name__ == "__main__":
+              main()
+          PY
