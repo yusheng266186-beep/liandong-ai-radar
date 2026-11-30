@@ -115,7 +115,16 @@ test("responsive styles avoid hidden mobile actions and respect reduced motion",
 });
 
 test("one workflow refreshes, preserves history, and deploys without repository writes", () => {
-  assert.match(workflow, /cron: "17,47 \* \* \* \*"/);
+  const triggers = workflow.match(/^on:[ \t]*\r?\n((?:[ \t]+[^\n]*\n|\r?\n)*)/m)?.[1] ?? "";
+  const schedule = triggers.match(/^  schedule:[ \t]*\r?\n((?: {4}[^\n]*\n|\r?\n)*)/m)?.[1];
+  assert.ok(schedule, "expected a schedule under the workflow's on block");
+  const entries = schedule.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+  const minutes = entries.flatMap((entry) => {
+    const cron = entry.match(/^- cron:\s*(['"]?)([0-9,]+)[ \t]+\*[ \t]+\*[ \t]+\*[ \t]+\*\1(?:[ \t]+#.*)?$/);
+    assert.ok(cron, "each entry must list the minutes and run every hour, day, and month");
+    return cron[2].split(",").map(Number);
+  });
+  assert.deepEqual(minutes.sort((a, b) => a - b), [17, 47]);
   assert.match(workflow, /actions\/cache\/restore@v4/);
   assert.match(workflow, /actions\/cache\/save@v4/);
   assert.match(workflow, /actions\/deploy-pages@v4/);
