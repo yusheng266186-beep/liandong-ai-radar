@@ -9,6 +9,7 @@ const css = await readFile(new URL("app/globals.css", root), "utf8");
 const dashboard = await readFile(new URL("app/radar-dashboard.tsx", root), "utf8");
 const crawler = await readFile(new URL("scripts/crawl-catalog.mjs", root), "utf8");
 const workflow = await readFile(new URL(".github/workflows/pages-next.yml", root), "utf8");
+const recovery = await readFile(new URL(".github/workflows/liandong-recovery.yml", root), "utf8");
 
 test("schema v5 payload is internally consistent", () => {
   assert.equal(catalog.schemaVersion, 5);
@@ -114,21 +115,32 @@ test("responsive styles avoid hidden mobile actions and respect reduced motion",
   assert.doesNotMatch(css, /\.mobile-filter-overlay[\s\S]{0,1000}\.apply-filters\s*\{[^}]*position:\s*absolute/);
 });
 
-test("one workflow refreshes, preserves history, and deploys without repository writes", () => {
-  const triggers = workflow.match(/^on:[ \t]*\r?\n((?:[ \t]+[^\n]*\n|\r?\n)*)/m)?.[1] ?? "";
-  const schedule = triggers.match(/^  schedule:[ \t]*\r?\n((?: {4}[^\n]*\n|\r?\n)*)/m)?.[1];
-  assert.ok(schedule, "expected a schedule under the workflow's on block");
-  const entries = schedule.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
-  const minutes = entries.flatMap((entry) => {
-    const cron = entry.match(/^- cron:\s*(['"]?)([0-9,]+)[ \t]+\*[ \t]+\*[ \t]+\*[ \t]+\*\1(?:[ \t]+#.*)?$/);
-    assert.ok(cron, "each entry must list the minutes and run every hour, day, and month");
-    return cron[2].split(",").map(Number);
-  });
-  assert.deepEqual(minutes.sort((a, b) => a - b), [17, 47]);
+test("the refresh relay owns the half-hour cadence and Pages deploy", () => {
+  const triggers = workflow.split("\npermissions:")[0].split("\non:\n")[1] ?? "";
+  assert.match(triggers, /^  push:/m);
+  assert.match(triggers, /^  workflow_dispatch:/m);
+  assert.doesNotMatch(triggers, /^  schedule:/m);
+  const relay = workflow.split("\n  relay:\n")[1] ?? "";
+  assert.match(relay, /needs: \[deploy\]/);
+  assert.match(relay, /timeout-minutes: 50/);
+  assert.match(relay, /SLOT_OFFSET = 17 \* 60/);
+  assert.match(relay, /SLOT_PERIOD = 30 \* 60/);
+  assert.match(relay, /not dispatching/);
+  assert.match(relay, /actions: write/);
+  assert.match(relay, /"ref=main"/);
   assert.match(workflow, /actions\/cache\/restore@v4/);
   assert.match(workflow, /actions\/cache\/save@v4/);
   assert.match(workflow, /actions\/deploy-pages@v4/);
   assert.match(workflow, /contents: read/);
   assert.doesNotMatch(workflow, /contents: write/);
   assert.doesNotMatch(workflow, /git push/);
+});
+
+test("the watchdog only recovers stale catalogs without an active or recent run", () => {
+  assert.match(recovery, /cron: "7,37 \* \* \* \*"/);
+  assert.match(recovery, /age <= 50 \* 60/);
+  assert.match(recovery, /return 'collection-active'/);
+  assert.match(recovery, /return 'recent-attempt'/);
+  assert.match(recovery, /if state != 'dispatch':/);
+  assert.doesNotMatch(recovery, /contents: write|actions\/checkout|secrets\./);
 });
