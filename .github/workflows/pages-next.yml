@@ -3,10 +3,6 @@ name: Refresh data and deploy Pages
 on:
   push:
     branches: [main]
-  schedule:
-    # Register each half-hour slot separately so both remain explicit.
-    - cron: "17 * * * *"
-    - cron: "47 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -117,7 +113,7 @@ jobs:
     needs: [deploy]
     if: ${{ !cancelled() && github.repository == 'yusheng266186-beep/liandong-ai-radar' && github.ref == 'refs/heads/main' && vars.LIANDONG_RELAY_PAUSED != 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 33
+    timeout-minutes: 50
     permissions:
       actions: write
     steps:
